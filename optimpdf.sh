@@ -2,7 +2,7 @@
 
 usage(){
   command=$1
-  printf "$command [OPTION] [INPUT]*\n\n"
+  printf "%s [OPTION] [INPUT]*\n\n" "$command"
   printf "[OPTION]:\n\t[-h]\tShow help.\n\t[-k]\tKeep original PDFs.\n\t[-r]\tSearch recursively for PDFs/\n"
   printf "[INPUT]: There are some posible inputs\n\t[PDF]\tA single PDF.\n\t[Pattern]\tA pattern matching some PDFs, i.e. team*\n\t[Directory]\tA directory. If not specified the directory is the working directory.\n"
 }
@@ -15,102 +15,90 @@ optimize_pdf(){
   local path_without_ext=${path%.*}
   local path_original="${path_without_ext}_original.pdf"
 
-  cp $path $path_original 
-  gs -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -dPDFSETTINGS=/default -dEmbedAllFonts=true -dSubsetFonts=true -dColorpdfDownsampleType=/Bicubic -dColorpdfResolution=144 -dGraypdfDownsampleType=/Bicubic -dGraypdfResolution=144 -dMonopdfDownsampleType=/Bicubic -dMonopdfResolution=144 -dAutoRotatePages=/None -sOutputFile=$path $path_original 
+  cp "$path" "$path_original" || return 1
+  gs -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -dPDFSETTINGS=/default -dEmbedAllFonts=true -dSubsetFonts=true -dColorpdfDownsampleType=/Bicubic -dColorpdfResolution=144 -dGraypdfDownsampleType=/Bicubic -dGraypdfResolution=144 -dMonopdfDownsampleType=/Bicubic -dMonopdfResolution=144 -dAutoRotatePages=/None "-sOutputFile=$path" "$path_original" || return 1
 
   if [ $keep_original = "false" ]
   then 
-    rm $path_original
+    rm "$path_original"
   fi
-}
-
-count_lines(){
-  return `printf "$1" | wc --lines`
 }
 
 is_pdf(){
-  local path=$1
-  local ext="${path##*.}"
-  if ! [ -z $path ] && [ -f $path ] && [ $ext = "pdf" ]
-  then return 0
-  else return 1
-  fi
+  [ -f "$1" ] && [ "${1##*.}" = "pdf" ]
 }
 
 check_dir_exists(){
-  dir=$1
-  if [ ! -d $dir ]
-  then 
-    printf "Error: The specified directory '$dir' does not exist\n" >&2
+  if [ ! -d "$1" ]
+  then
+    printf "Error: The specified directory '%s' does not exist\n" "$1" >&2
     exit 1
   fi
 }
 
-get_all_pdfs(){
-  local dir=$1
-  local recursively=$2
-
-  local pdf_paths=""
-  local element_paths=""
-  
-  IFS_original=$IFS
-  IFS=$'\n'
-
-  if [ $recursively = "true" ]
-  then 
-    element_paths=`find $dir -print`
-  else 
-    element_paths=`ls -1 $dir`
-  fi
-  
-  for element in $element_paths 
-  do
-    if is_pdf $element
-    then 
-      pdf_paths+="$element\n"  
-    fi 
-  done
-
-  IFS=$IFS_original 
-
-  count_lines $pdf_paths
-  local num_of_pdfs=$?
-  if [ $num_of_pdfs -le 0 ]
-  then
-    printf "There are no pdfs in the specified directory '$dir'\n"
-    exit 0
-  fi
-
-  retval=$pdf_paths
-}
-
 optimize_pdfs(){
-  local pdf_paths=$1
-  local keep_original=$2
-  
-  count_lines $pdf_paths
-  local num_of_pdfs=$?
-  local pdf_paths=`printf $pdf_paths`
+  local input element i
+  local expand_dirs=true
+  local first_input=$1
 
-  IFS_original=$IFS
-  IFS=$'\n'
-  
-  local i=1
-  for path in $pdf_paths
-  do 
-    printf "[$i/$num_of_pdfs] $path\n"
-    optimize_pdf $path $keep_original
-    local i=$((i+1))
+  # Keep each path in its own argument. Each pass expands one directory
+  # level, before any backups are created.
+  while [ "$expand_dirs" = "true" ]
+  do
+    expand_dirs=false
+    for input in "$@"
+    do
+      shift
+      if is_pdf "$input"
+      then
+        set -- "$@" "$input"
+        continue
+      fi
+
+      check_dir_exists "$input"
+      if [ "$recursively" = "true" ]
+      then
+        for element in "$input"/* "$input"/.[!.]* "$input"/..?*
+        do
+          if [ -d "$element" ] && [ ! -L "$element" ]
+          then
+            set -- "$@" "$element"
+            expand_dirs=true
+          elif is_pdf "$element"
+          then
+            set -- "$@" "$element"
+          fi
+        done
+      else
+        for element in "$input"/*.pdf
+        do
+          if is_pdf "$element"
+          then
+            set -- "$@" "$element"
+          fi
+        done
+      fi
+    done
   done
-  
-  IFS=$IFS_original
+
+  if [ "$#" -eq 0 ]
+  then
+    printf "There are no pdfs in the specified directory '%s'\n" "$first_input"
+    return 0
+  fi
+
+  i=1
+  for input in "$@"
+  do
+    printf "[%s/%s] %s\n" "$i" "$#" "$input"
+    optimize_pdf "$input" "$keep_original" || return 1
+    i=$((i+1))
+  done
 }
 
 # Body
 
-selfpath=`realpath $0`
-selfdir=`dirname $selfpath`
-selffile=`basename $0`
+selffile=${0##*/}
 selfname=${selffile%.*}
 
 recursively="false"
@@ -119,38 +107,23 @@ keep_original="false"
 while getopts "hrk" arg; do
   case $arg in
     h) # Display help.
-      usage $selfname
+      usage "$selfname"
       exit 0
       ;;
     r) # Keep original pdf 
       recursively="true"
-      shift # It is supposed to be the first / second argument
       ;;
     k) # Keep original pdf 
       keep_original="true"
-      shift # It is supposed to be the first / second argument
       ;;
   esac
 done
 
+shift "$((OPTIND - 1))"
 printf "Searching PDFs...\n"
 
-if [ $# -eq 0 ] # Recursively in the working directory
-then 
-  get_all_pdfs . $recursively # Return paths in $retval
-  optimize_pdfs $retval $keep_original
-else
-  pdf_paths=""
-  for input in $*
-  do  # Multiple arguments or pattern
-    if is_pdf $input  
-    then 
-      pdf_paths="$pdf_paths$input\n"
-    else 
-      check_dir_exists $input
-      get_all_pdfs $input $recursively # Return paths in $retval
-      pdf_paths="$pdf_paths$retval\n"
-    fi
-  done 
-  optimize_pdfs $pdf_paths $keep_original 
-fi 
+if [ "$#" -eq 0 ]
+then
+  set -- .
+fi
+optimize_pdfs "$@"
